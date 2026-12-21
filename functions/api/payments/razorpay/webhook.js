@@ -34,13 +34,20 @@ export async function onRequestPost({ request, env }) {
       return json({ error: "Captured payment does not match a stored order." }, 500);
     }
     try {
+      // A unique processing timestamp lets the second statement run only when this
+      // request inserted the event. Duplicate deliveries cannot re-process it.
+      const processedAt = new Date().toISOString();
       const results = await env.DB.batch([
         env.DB.prepare("INSERT OR IGNORE INTO processed_webhook_events (event_id, event_type, processed_at) VALUES (?, ?, ?)")
-          .bind(eventId, eventType, new Date().toISOString()),
+          .bind(eventId, eventType, processedAt),
         env.DB.prepare(`
           UPDATE orders SET payment_status = 'paid', provider_payment_id = ?, paid_at = COALESCE(paid_at, ?)
           WHERE id = ? AND payment_status = 'pending_payment'
-        `).bind(payment.id, new Date().toISOString(), order.id)
+            AND EXISTS (
+              SELECT 1 FROM processed_webhook_events
+              WHERE event_id = ? AND processed_at = ?
+            )
+        `).bind(payment.id, processedAt, order.id, eventId, processedAt)
       ]);
       return json({ received: true, duplicate: (results?.[0]?.meta?.changes || 0) === 0 });
     } catch {
